@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "TYTY",
+  "version": "0.6.4",
+  "description": "TYTY Web 客户端扩展",
+  "permissions": [
+    "storage",
+    "cookies",
+    "declarativeNetRequest",
+    "declarativeNetRequestWithHostAccess",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "https://content.21cn.com/*",
+    "https://*.cloud.189.cn/*",
+    "https://open.e.189.cn/*",
+    "https://*.wuxi.cn/*",
+    "https://*.mini189.cn/*",
+    "https://*.ctyunxs.cn/*",
+    "http://*/*"
+  ],
+  "background": {
+    "service_worker": "background.min.js"
+  },
+  "externally_connectable": {
+    "matches": [
+      "http://localhost:*/*",
+      "https://192.168.0.2:*/*",
+      "https://tyty.jo3.org/*"
+    ]
+  },
+  "icons": {
+    "128": "logo.png"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_icon": "logo.png"
+  }
+}

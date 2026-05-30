@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TYTY 本地版</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <section id="loginView" class="login card">
+      <div class="login-main">
+        <div class="brand">
+          <div class="logo"></div>
+          <span>TYTY 本地版</span>
+        </div>
+        <div class="login-tabs">
+          <button class="active" data-login-tab="password">账号密码</button>
+          <button data-login-tab="token">Access Token</button>
+          <button data-login-tab="qr">扫码登录</button>
+        </div>
+        <div id="passwordLoginPane" class="login-pane">
+          <h1>登录天翼云盘</h1>
+          <p class="muted">
+            本地 Node.js 后端请求天翼云接口，前端只负责展示和交互。
+          </p>
+          <div class="form">
+            <input id="username" placeholder="手机号 / 天翼账号" />
+            <input id="password" placeholder="密码" type="password" />
+            <button id="loginBtn" class="primary">登录</button>
+          </div>
+        </div>
+        <div id="tokenLoginPane" class="login-pane hidden">
+          <h1>Access Token</h1>
+          <p class="muted">适合已有 access_token 的场景。</p>
+          <div class="form">
+            <input id="accessToken" placeholder="access_token" />
+            <button id="tokenLoginBtn" class="primary">使用 Token 登录</button>
+          </div>
+        </div>
+        <div id="qrLoginPane" class="login-pane hidden">
+          <h1>扫码登录</h1>
+          <p class="muted">扫码后需要在手机端确认。</p>
+          <div class="form qr-box">
+            <button id="qrBtn" class="primary">生成二维码</button>
+            <img id="qrImg" class="qr hidden" alt="二维码" />
+            <div id="qrText" class="muted">点击生成二维码。</div>
+          </div>
+        </div>
+      </div>
+      <aside class="login-accounts">
+        <h3>已保存账号</h3>
+        <div id="loginAccountList" class="saved-account-list"></div>
+      </aside>
+    </section>
+
+    <section id="appView" class="app hidden">
+      <aside class="side">
+        <div class="brand">
+          <div class="logo"></div>
+          <span>TYTY</span>
+        </div>
+        <div class="account-wrap">
+          <div id="accountCard" class="account-card">
+            <div id="sideName" class="account-name">未登录</div>
+            <div id="sidePersonal" class="account-size">个人空间 -</div>
+            <div id="sideFamily" class="account-size">家庭空间 -</div>
+          </div>
+          <div id="accountMenu" class="account-menu hidden"></div>
+        </div>
+        <div class="nav">
+          <button class="active" data-tab="files">文件</button>
+          <button data-tab="recycle">回收站</button>
+          <button data-tab="share">分享解析</button>
+          <button data-tab="grow">签到记录</button>
+          <button data-tab="about">接口</button>
+        </div>
+      </aside>
+      <main class="main">
+        <section id="filesTab" class="view">
+          <div class="toolbar card">
+            <div class="row">
+              <select id="spaceSelect">
+                <option value="0">个人云</option></select
+              ><span id="crumb" class="path">根目录</span>
+            </div>
+            <div class="row">
+              <button id="refreshBtn">刷新</button
+              ><input id="folderName" placeholder="文件夹名" /><button
+                id="mkdirBtn"
+              >
+                新建
+              </button>
+            </div>
+          </div>
+          <div id="fileList" class="table card"></div>
+        </section>
+        <section id="recycleTab" class="hidden view">
+          <div class="toolbar card">
+            <div class="row">
+              <select id="recycleSpaceSelect">
+                <option value="0">个人云</option></select
+              ><span class="path">回收站</span>
+            </div>
+            <div class="row">
+              <button id="recycleRefreshBtn">刷新</button
+              ><button id="recycleClearBtn" class="danger">清空回收站</button>
+            </div>
+          </div>
+          <div id="recycleList" class="table card"></div>
+        </section>
+        <section id="shareTab" class="hidden card view share-view">
+          <div class="form">
+            <input id="shareCode" placeholder="分享链接或分享码" />
+            <input id="accessCode" placeholder="访问码，可空" />
+            <button id="parseShareBtn" class="primary">解析分享</button>
+            <div id="shareMeta" class="muted"></div>
+            <div id="shareResult" class="table"></div>
+          </div>
+        </section>
+        <section id="growTab" class="hidden view">
+          <div class="toolbar card">
+            <div class="row"><span class="path">签到记录</span></div>
+            <div class="row">
+              <button id="signBtn" class="primary">今日签到</button
+              ><button id="growRefreshBtn">刷新</button>
+            </div>
+          </div>
+          <div id="growList" class="table card"></div>
+        </section>
+        <section id="aboutTab" class="hidden card about-view">
+          <p>本地纯 HTML 前端 + Node.js 后端，直接实现天翼云盘接口访问。</p>
+          <p class="muted">
+            账号 token
+            保存在当前浏览器本地账号列表中，点击左上角账号区域可切换或删除。
+          </p>
+        </section>
+      </main>
+    </section>
+
+    <div id="toast" class="toast hidden"></div>
+    <div id="modal" class="modal hidden">
+      <div class="card form">
+        <h3 id="modalTitle"></h3>
+        <input id="modalInput" />
+        <div class="row">
+          <button id="modalOk" class="primary">确定</button
+          ><button id="modalCancel">取消</button>
+        </div>
+      </div>
+    </div>
+    <div id="previewModal" class="modal hidden">
+      <div class="card preview-card">
+        <div class="preview-head">
+          <h3 id="previewTitle"></h3>
+          <button id="previewClose">关闭</button>
+        </div>
+        <pre id="previewBody"></pre>
+      </div>
+    </div>
+    <div id="videoModal" class="modal hidden">
+      <div class="card video-card">
+        <div class="preview-head">
+          <h3 id="videoTitle"></h3>
+          <div class="row">
+            <button id="copyVideoUrlBtn">复制地址</button
+            ><button id="potplayerBtn">PotPlayer</button
+            ><button id="videoClose">关闭</button>
+          </div>
+        </div>
+        <video id="videoPlayer" controls playsinline preload="metadata"></video>
+      </div>
+    </div>
+    <div id="audioWidget" class="audio-widget hidden">
+      <button id="audioClose" class="audio-close">×</button>
+      <div id="audioTitle" class="audio-title">-</div>
+      <audio id="audioPlayer" controls preload="metadata"></audio>
+      <div class="audio-progress">
+        <span id="audioTime">00:00 / 00:00</span>
+      </div>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
