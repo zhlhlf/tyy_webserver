@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
-import { createHash, createHmac, publicEncrypt, constants, randomUUID } from "node:crypto";
+import { createHash, createHmac, publicEncrypt, constants, randomUUID, createCipheriv } from "node:crypto";
 
 const PORT = Number(process.env.PORT || 8787);
 const ROOT = process.cwd();
@@ -10,6 +10,7 @@ const PUBLIC = join(ROOT, "public");
 const API = "https://api.cloud.189.cn";
 const CLOUD = "https://cloud.189.cn";
 const OPEN = "https://open.e.189.cn";
+const UPLOAD = "https://upload.cloud.189.cn";
 const APP_ID = "8025431004";
 const SSK_APP_KEY = "601102120";
 const TV_APP_KEY = "600100885";
@@ -110,6 +111,12 @@ async function readBody(req) {
   } catch {
     throw httpError(400, "请求 JSON 格式错误");
   }
+}
+
+async function readRawBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return Buffer.concat(chunks);
 }
 
 function json(res, status, data, headers = {}) {
@@ -220,6 +227,55 @@ function signSession(secret, sessionKey, method, url, date) {
   } catch {}
   const source = `SessionKey=${sessionKey}&Operate=${method}&RequestURI=${requestUri}&Date=${date}`;
   return createHmac("sha1", secret).update(source).digest("hex").toUpperCase();
+}
+
+function md5Hex(value) {
+  return createHash("md5").update(value).digest("hex").toUpperCase();
+}
+
+function uploadSliceSize(fileSize) {
+  const base = 10 * 1024 * 1024;
+  if (fileSize > base * 2 * 999) return Math.max(Math.ceil(fileSize / 1999 / base), 5) * base;
+  if (fileSize > base * 999) return base * 2;
+  return base;
+}
+
+function uploadMd5(buffer, sliceSize) {
+  const chunkMd5s = [];
+  for (let start = 0; start < buffer.length; start += sliceSize) {
+    chunkMd5s.push(md5Hex(buffer.subarray(start, Math.min(start + sliceSize, buffer.length))));
+  }
+  const fileMd5 = md5Hex(buffer);
+  if (!chunkMd5s.length) chunkMd5s.push(fileMd5);
+  return {
+    fileMd5,
+    sliceMd5: chunkMd5s.length === 1 ? fileMd5 : md5Hex(chunkMd5s.join("\n")),
+    chunkMd5s
+  };
+}
+
+function encryptUploadParams(params, secret) {
+  const text = Object.keys(params).sort().map((key) => `${key}=${params[key]}`).join("&");
+  const input = Buffer.from(text, "utf8");
+  const pad = 16 - (input.length % 16);
+  const padded = Buffer.concat([input, Buffer.alloc(pad, pad)]);
+  const cipher = createCipheriv("aes-128-ecb", Buffer.from(secret.substring(0, 16), "utf8"), null);
+  cipher.setAutoPadding(false);
+  return Buffer.concat([cipher.update(padded), cipher.final()]).toString("hex").toUpperCase();
+}
+
+function signUpload(token, route, params, useFamily = false) {
+  const date = new Date().toUTCString();
+  const sessionKey = useFamily ? token.familySessionKey : token.sessionKey;
+  const secret = useFamily ? token.familySessionSecret : token.sessionSecret;
+  if (!sessionKey || !secret) throw httpError(401, "褰撳墠璐﹀彿缂哄皯鍙敤 Session");
+  const encrypted = encryptUploadParams(params, secret);
+  const source = `SessionKey=${sessionKey}&Operate=GET&RequestURI=${route}&Date=${date}&params=${encrypted}`;
+  const signature = createHmac("sha1", secret).update(source).digest("hex").toUpperCase();
+  return {
+    url: `${UPLOAD}${route}?params=${encrypted}&${clientParams()}`,
+    headers: { Date: date, SessionKey: sessionKey, Signature: signature }
+  };
 }
 
 async function signedCloud(token, method, url, body = null, useFamily = false) {
@@ -463,6 +519,170 @@ async function getFamilyList(token) {
   const url = `${API}/family/manage/getFamilyList.action?${clientParams()}`;
   const data = await signedCloud(token, "GET", url, null, true);
   return { familyList: data.familyInfoResp || [] };
+}
+
+function parseContentDisposition(value = "") {
+  const result = {};
+  for (const part of value.split(";")) {
+    const i = part.indexOf("=");
+    if (i < 0) continue;
+    const key = part.slice(0, i).trim().toLowerCase();
+    let val = part.slice(i + 1).trim();
+    if (val.startsWith('"') && val.endsWith('"')) val = val.slice(1, -1);
+    result[key] = val;
+  }
+  return result;
+}
+
+async function readMultipart(req) {
+  const type = req.headers["content-type"] || "";
+  const boundary = type.match(/boundary=(?:"([^"]+)"|([^;]+))/)?.[1] || type.match(/boundary=(?:"([^"]+)"|([^;]+))/)?.[2];
+  if (!boundary) throw httpError(400, "缺少 multipart boundary");
+  const body = await readRawBody(req);
+  const marker = Buffer.from(`--${boundary}`);
+  const fields = {};
+  const files = [];
+  let pos = body.indexOf(marker);
+  while (pos >= 0) {
+    let start = pos + marker.length;
+    if (body[start] === 45 && body[start + 1] === 45) break;
+    if (body[start] === 13 && body[start + 1] === 10) start += 2;
+    const next = body.indexOf(marker, start);
+    if (next < 0) break;
+    let part = body.subarray(start, next);
+    if (part.length >= 2 && part[part.length - 2] === 13 && part[part.length - 1] === 10) part = part.subarray(0, part.length - 2);
+    const headerEnd = part.indexOf(Buffer.from("\r\n\r\n"));
+    if (headerEnd >= 0) {
+      const headerText = part.subarray(0, headerEnd).toString("utf8");
+      const data = part.subarray(headerEnd + 4);
+      const headers = Object.fromEntries(headerText.split("\r\n").map((line) => {
+        const i = line.indexOf(":");
+        return i > 0 ? [line.slice(0, i).toLowerCase(), line.slice(i + 1).trim()] : null;
+      }).filter(Boolean));
+      const disp = parseContentDisposition(headers["content-disposition"]);
+      if (disp.filename !== undefined) {
+        files.push({ name: disp.name, filename: disp.filename, contentType: headers["content-type"] || "application/octet-stream", data });
+      } else if (disp.name) {
+        fields[disp.name] = data.toString("utf8");
+      }
+    }
+    pos = next;
+  }
+  return { fields, files };
+}
+
+async function uploadRequest(token, route, params, useFamily = false) {
+  const { url, headers } = signUpload(token, route, params, useFamily);
+  const data = await apiRequest("GET", url, null, headers);
+  if (data.code && data.code !== "SUCCESS") {
+    if (data.code === "UserDayFlowOverLimited") throw httpError(400, "上传流量超限");
+    if (data.code === "InsufficientStorageSpace") throw httpError(400, "空间不足");
+    throw httpError(400, data.msg || data.message || data.code);
+  }
+  return data.data || data;
+}
+
+async function initMultiUpload(token, params) {
+  const useFamily = Boolean(params.familyId);
+  const body = {
+    parentFolderId: useFamily && params.parentFolderId === "-11" ? "" : params.parentFolderId,
+    fileName: encodeURIComponent(params.fileName),
+    fileSize: String(params.fileSize),
+    sliceSize: String(params.sliceSize)
+  };
+  if (params.lazyCheck) {
+    body.lazyCheck = "1";
+  } else if (params.fileMd5 && params.sliceMd5) {
+    body.fileMd5 = params.fileMd5;
+    body.sliceMd5 = params.sliceMd5;
+  }
+  if (useFamily) body.familyId = String(params.familyId);
+  return uploadRequest(token, useFamily ? "/family/initMultiUpload" : "/person/initMultiUpload", body, useFamily);
+}
+
+async function checkTransSecond(token, params) {
+  const useFamily = Boolean(params.familyId);
+  const body = { uploadFileId: params.uploadFileId, fileMd5: params.fileMd5, sliceMd5: params.sliceMd5 };
+  if (useFamily) body.familyId = String(params.familyId);
+  return uploadRequest(token, useFamily ? "/family/checkTransSecond" : "/person/checkTransSecond", body, useFamily);
+}
+
+async function getMultiUploadUrl(token, params) {
+  const useFamily = Boolean(params.familyId);
+  const partMd5Bytes = Buffer.from(params.partMd5.match(/.{2}/g).map((hex) => parseInt(hex, 16)));
+  const body = {
+    uploadFileId: params.uploadFileId,
+    partInfo: `${params.partNumber}-${partMd5Bytes.toString("base64")}`
+  };
+  if (useFamily) body.familyId = String(params.familyId);
+  const data = await uploadRequest(token, useFamily ? "/family/getMultiUploadUrls" : "/person/getMultiUploadUrls", body, useFamily);
+  const item = data.uploadUrls?.[`partNumber_${params.partNumber}`];
+  if (!item?.requestURL) throw httpError(502, "获取上传 URL 失败");
+  const requestHeader = {};
+  if (item.requestHeader) {
+    for (const header of item.requestHeader.split("&")) {
+      const i = header.indexOf("=");
+      if (i > 0) requestHeader[header.slice(0, i)] = header.slice(i + 1);
+    }
+  }
+  return { requestURL: item.requestURL, requestHeader };
+}
+
+async function putUploadPart(requestURL, requestHeader, data) {
+  const resp = await fetch(requestURL, { method: "PUT", headers: requestHeader, body: data });
+  if (!resp.ok) throw httpError(502, `分块上传失败: ${resp.status} - ${await resp.text()}`);
+}
+
+async function commitMultiUpload(token, params) {
+  const useFamily = Boolean(params.familyId);
+  const body = { uploadFileId: params.uploadFileId, fileMd5: params.fileMd5, sliceMd5: params.sliceMd5 };
+  if (params.lazyCheck) body.lazyCheck = "1";
+  if (useFamily) body.familyId = String(params.familyId);
+  return uploadRequest(token, useFamily ? "/family/commitMultiUploadFile" : "/person/commitMultiUploadFile", body, useFamily);
+}
+
+async function uploadFile(token, fields, file) {
+  if (!file) throw httpError(400, "缺少上传文件");
+  const familyId = Number(fields.familyId || 0);
+  const parentFolderId = fields.parentFolderId || "-11";
+  const fileName = fields.fileName || file.filename;
+  const sliceSize = uploadSliceSize(file.data.length);
+  const md5 = uploadMd5(file.data, sliceSize);
+  const multiPart = md5.chunkMd5s.length > 1;
+  const init = await initMultiUpload(token, {
+    familyId,
+    parentFolderId,
+    fileName,
+    fileSize: file.data.length,
+    sliceSize,
+    fileMd5: multiPart ? undefined : md5.fileMd5,
+    sliceMd5: multiPart ? undefined : md5.sliceMd5,
+    lazyCheck: multiPart
+  });
+  const uploadFileId = init.uploadFileId;
+  if (!uploadFileId) throw httpError(502, "初始化上传失败");
+  let instantUpload = init.fileDataExists === 1;
+  if (multiPart && !instantUpload) {
+    const second = await checkTransSecond(token, { familyId, uploadFileId, fileMd5: md5.fileMd5, sliceMd5: md5.sliceMd5 });
+    instantUpload = second.fileDataExists === 1;
+  }
+  if (!instantUpload) {
+    for (let index = 0; index < md5.chunkMd5s.length; index += 1) {
+      const partNumber = index + 1;
+      const uploadUrl = await getMultiUploadUrl(token, { familyId, uploadFileId, partNumber, partMd5: md5.chunkMd5s[index] });
+      const start = index * sliceSize;
+      await putUploadPart(uploadUrl.requestURL, uploadUrl.requestHeader, file.data.subarray(start, Math.min(start + sliceSize, file.data.length)));
+      log("[upload] part", partNumber, "/", md5.chunkMd5s.length, fileName);
+    }
+  }
+  const result = await commitMultiUpload(token, {
+    familyId,
+    uploadFileId,
+    fileMd5: md5.fileMd5,
+    sliceMd5: md5.sliceMd5,
+    lazyCheck: multiPart
+  });
+  return { ok: true, instantUpload, uploadFileId, result };
 }
 
 async function listFiles(token, params) {
@@ -747,6 +967,10 @@ async function routeApi(req, res, path, query) {
   if (path === "/api/mkdir" && req.method === "POST") return json(res, 200, await mkdir(token, await readBody(req)));
   if (path === "/api/rename" && req.method === "POST") return json(res, 200, await renameFile(token, await readBody(req)));
   if (path === "/api/delete" && req.method === "POST") return json(res, 200, await deleteFiles(token, await readBody(req)));
+  if (path === "/api/upload" && req.method === "POST") {
+    const form = await readMultipart(req);
+    return json(res, 200, await uploadFile(token, form.fields, form.files.find((file) => file.name === "file") || form.files[0]));
+  }
   if (path === "/api/recycle" && req.method === "GET") return json(res, 200, await recycleList(token, Object.fromEntries(query)));
   if (path === "/api/recycle/clear" && req.method === "POST") return json(res, 200, await recycleClear(token, await readBody(req)));
   if (path === "/api/recycle/delete" && req.method === "POST") return json(res, 200, await recycleDelete(token, await readBody(req)));

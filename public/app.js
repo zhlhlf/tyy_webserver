@@ -71,10 +71,13 @@ let currentVideoUrl = "";
 let audioDrag = null;
 
 async function api(url, opts = {}) {
+  const headers = opts.body instanceof FormData
+    ? { ...(opts.headers || {}) }
+    : { "Content-Type": "application/json", ...(opts.headers || {}) };
   const res = await fetch(url, {
-    credentials: "include",
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
     ...opts,
+    credentials: "include",
+    headers,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "请求失败");
@@ -693,6 +696,37 @@ $("qrBtn").onclick = async () => {
 };
 
 $("refreshBtn").onclick = loadFiles;
+const uploadInput = document.createElement("input");
+uploadInput.type = "file";
+uploadInput.multiple = true;
+uploadInput.className = "hidden";
+const uploadBtn = document.createElement("button");
+uploadBtn.id = "uploadBtn";
+uploadBtn.textContent = "上传";
+$("refreshBtn").after(uploadInput, uploadBtn);
+uploadBtn.onclick = () => uploadInput.click();
+uploadInput.onchange = async () => {
+  const files = Array.from(uploadInput.files || []);
+  if (!files.length) return;
+  uploadBtn.disabled = true;
+  try {
+    for (const file of files) {
+      const form = new FormData();
+      form.append("familyId", String(state.familyId));
+      form.append("parentFolderId", currentFolder());
+      form.append("file", file, file.name);
+      toast(`上传中: ${file.name}`);
+      await api("/api/upload", { method: "POST", body: form });
+    }
+    toast("上传完成");
+    await loadFiles();
+  } catch (error) {
+    toast(`上传失败: ${error.message}`);
+  } finally {
+    uploadInput.value = "";
+    uploadBtn.disabled = false;
+  }
+};
 $("spaceSelect").onchange = async (event) => {
   state.familyId = Number(event.target.value);
   state.stack = [{ id: "-11", name: "根目录" }];
