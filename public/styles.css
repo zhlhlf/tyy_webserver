@@ -138,6 +138,23 @@ select:focus {
   line-height: 1.45;
   color: var(--muted);
 }
+.account-member {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 7px;
+  padding: 2px 8px;
+  border: 1px solid #344055;
+  border-radius: 999px;
+  color: var(--muted);
+  background: #161f2d;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.account-member.is-member {
+  border-color: rgba(255, 196, 74, 0.45);
+  color: #ffd36b;
+  background: rgba(255, 196, 74, 0.1);
+}
 .account-menu {
   position: absolute;
   z-index: 20;

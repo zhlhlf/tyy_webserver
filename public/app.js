@@ -237,6 +237,19 @@ function showApp() {
   $("appView").classList.remove("hidden");
   $("sideName").textContent =
     state.me.nickname || state.me.userName || "已登录";
+  const membership = state.me.membership || {};
+  const memberEl = $("sideMember");
+  if (membership.checked) {
+    memberEl.textContent = membership.isMember
+      ? [membership.member?.name || "会员", membership.member?.expireText]
+          .filter(Boolean)
+          .join(" · ")
+      : "普通用户";
+    memberEl.classList.toggle("is-member", Boolean(membership.isMember));
+    memberEl.classList.remove("hidden");
+  } else {
+    memberEl.classList.add("hidden");
+  }
   $("sidePersonal").textContent =
     `个人 ${fmt(state.me.personalUsedSize)} / ${fmt(state.me.personalTotalSize)}`;
   $("sideFamily").textContent =

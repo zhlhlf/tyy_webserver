@@ -515,6 +515,63 @@ async function getUserInfo(token) {
   };
 }
 
+function isActiveVip(vip) {
+  if (!vip || typeof vip !== "object") return false;
+  if (vip.status !== undefined && Number(vip.status) !== 1) return false;
+  const endTime = Number(vip.endTime || 0);
+  if (!endTime) return true;
+  const endTimeMs = endTime < 1e12 ? endTime * 1000 : endTime;
+  return endTimeMs > Date.now();
+}
+
+async function queryUserLogo(token) {
+  if (!token?.sessionKey) throw httpError(401, "当前账号缺少可用 Session");
+  const url = `${CLOUD}/api/order/queryUserLogo.action?sessionKey=${encodeURIComponent(token.sessionKey)}`;
+  const payload = await apiRequest("GET", url);
+  if (payload.errorCode && payload.errorCode !== "success") {
+    throw httpError(502, payload.errorMsg || payload.msg || "查询会员信息失败");
+  }
+  if (payload.status !== undefined && Number(payload.status) !== 200) {
+    throw httpError(502, payload.msg || "查询会员信息失败");
+  }
+
+  const data = payload.data || {};
+  const vipInfoList = Array.isArray(data.vipInfoList) ? data.vipInfoList : [];
+  const activeVip = vipInfoList.find(isActiveVip) || null;
+  return {
+    checked: true,
+    isMember: Boolean(activeVip),
+    member: activeVip ? {
+      name: activeVip.vipCenter || activeVip.myPlace || activeVip.saleProdType || "会员",
+      level: Number(activeVip.memberLevel || 0),
+      expireTime: Number(activeVip.endTime || 0),
+      expireText: activeVip.endTimeView || "",
+      autoRenew: Number(activeVip.autoRenew || 0),
+      status: Number(activeVip.status || 0)
+    } : null,
+    vipInfoList,
+    logoUrlList: Array.isArray(data.logoUrlList) ? data.logoUrlList : [],
+    defaultMsg: data.defaultMsg || ""
+  };
+}
+
+async function getMembership(token) {
+  try {
+    return await queryUserLogo(token);
+  } catch (err) {
+    log("[member] query failed", err.message);
+    return {
+      checked: false,
+      isMember: false,
+      member: null,
+      vipInfoList: [],
+      logoUrlList: [],
+      defaultMsg: "",
+      error: err.message
+    };
+  }
+}
+
 async function getFamilyList(token) {
   const url = `${API}/family/manage/getFamilyList.action?${clientParams()}`;
   const data = await signedCloud(token, "GET", url, null, true);
@@ -952,16 +1009,19 @@ async function routeApi(req, res, path, query) {
   const token = decodeToken(req);
   if (path === "/api/me" && req.method === "GET") {
     try {
-      return json(res, 200, await getUserInfo(token));
+      const [info, membership] = await Promise.all([getUserInfo(token), getMembership(token)]);
+      return json(res, 200, { ...info, isMember: membership.isMember, member: membership.member, membership });
     } catch (err) {
       if (!isIpSessionError(err) || !token.accessToken) throw err;
       log("[auth] session ip check failed, refreshing by access_token");
       const refreshed = await loginByAccessToken(token.accessToken);
-      return json(res, 200, await getUserInfo(refreshed), {
+      const [info, membership] = await Promise.all([getUserInfo(refreshed), getMembership(refreshed)]);
+      return json(res, 200, { ...info, isMember: membership.isMember, member: membership.member, membership }, {
         "Set-Cookie": cookie("tyy_token", encodeToken(refreshed), { maxAge: 60 * 60 * 24 * 14 })
       });
     }
   }
+  if (path === "/api/member" && req.method === "GET") return json(res, 200, await queryUserLogo(token));
   if (path === "/api/families" && req.method === "GET") return json(res, 200, await getFamilyList(token));
   if (path === "/api/files" && req.method === "GET") return json(res, 200, await listFiles(token, Object.fromEntries(query)));
   if (path === "/api/mkdir" && req.method === "POST") return json(res, 200, await mkdir(token, await readBody(req)));
